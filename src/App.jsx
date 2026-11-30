@@ -1479,6 +1479,18 @@ function classifyLeadCategory(lead) {
   return 'New leads'; // fallback (rarely hits)
 }
 
+// Pipeline label for Status column / badges.
+// Hot/Warm/Cool are stored as status=New + category/priority — raw lead.status would wrongly show "New".
+function displayLeadStatus(lead) {
+  const bucket = classifyLeadCategory(lead || {});
+  if (bucket === 'Hot leads') return 'Hot';
+  if (bucket === 'Warm leads') return 'Warm';
+  if (bucket === 'Cool leads') return 'Cool';
+  if (bucket === 'Lost leads') return 'Lost';
+  if (bucket === 'Won leads') return 'Won';
+  return 'New';
+}
+
 const leadCategoryToneClasses = {
   green: {
     button: 'border-[#bcefd1] bg-[#f1fff6] text-[#087a39] hover:border-[#83d8a5] hover:bg-[#e8fff0] professional:border-[#c5d0dc] professional:bg-[#e8eef5] professional:text-[#1e3a5f] professional:hover:border-[#9eb0c4] professional:hover:bg-[#dde5ef]',
@@ -3013,8 +3025,9 @@ function App() {
         ivrs: lead.ivrs_number,
         project: lead.project_name ? `${formatCapacityKw(lead.estimated_capacity)}${lead.project_type || 'On-Grid'}` : '—',
         type: lead.project_type || 'On-Grid',
-        status: lead.status,
+        status: displayLeadStatus(lead),
         priority: lead.priority || '',
+        category: lead.category || '',
         source: lead.source || '',
         assignedTo: { id: lead.assigned_to || null, name: lead.assigned_to_name || 'Unassigned', initials: (lead.assigned_to_name || 'UN').slice(0, 2).toUpperCase(), tone: 'amber' },
         createdOn: lead.created_at_display || '—',
@@ -5728,7 +5741,7 @@ function LeadListPage({ activeSection = 'Lead List', loggedInUser = null, initia
     const csvRows = [
       ['Customer Name', 'Mobile Number', 'IVRS Number', 'Project Name', 'Project Type', 'Status', 'Assigned To', 'Last Activity', 'Added On', 'Next Follow-up'],
       ...rows.map((lead) => [
-        lead.customer, lead.mobile, lead.ivrs, lead.project, lead.type, lead.status,
+        lead.customer, lead.mobile, lead.ivrs, lead.project, lead.type, displayLeadStatus(lead),
         lead.assignedTo.name, lead.lastActivityLabel, lead.createdAtLabel, lead.nextFollowUp,
       ]),
     ];
@@ -6353,7 +6366,7 @@ function LeadListPage({ activeSection = 'Lead List', loggedInUser = null, initia
                     <td className="font-bold text-[#233a6b]" title={lead.project}><span className="block truncate">{lead.project}</span></td>
                     <td title={lead.type}><span className="block truncate">{lead.type}</span></td>
                     <td>
-                      <StatusBadge status={lead.status} />
+                      <StatusBadge status={displayLeadStatus(lead)} />
                     </td>
                     <td title={lead.assignedTo?.name || 'Unassigned'}>
                       <span className="block truncate text-[12px] font-bold text-[#314a79]">
@@ -6612,7 +6625,7 @@ function LeadAssignModal({ lead, executives = [], onClose, onAssigned, onNotify 
           <div className="rounded-[10px] bg-[#f5f8fd] px-4 py-3">
             <p className="text-[11px] font-extrabold uppercase tracking-wide text-[#7b88a2]">Lead</p>
             <p className="font-display text-[15px] font-extrabold text-[#223768]">{lead.customer}</p>
-            <p className="text-[12px] font-bold text-[#7386a3]">{lead.mobile} · {lead.status}</p>
+            <p className="text-[12px] font-bold text-[#7386a3]">{lead.mobile} · {displayLeadStatus(lead)}</p>
           </div>
           <div>
             <label className="mb-1.5 block text-[12px] font-extrabold text-[#334666]">Assign to Employee</label>
@@ -35918,7 +35931,7 @@ function LeadViewModal({ leadId, onClose, onEdit, onNotify }) {
                 <InfoCell large label="Project Name" value={detail.project_name || '—'} />
                 <InfoCell large label="Project Type" value={detail.project_type || '—'} />
                 <InfoCell large label="Estimated Capacity" value={detail.estimated_capacity ? `${formatCapacityKw(detail.estimated_capacity).trim()}` : '—'} />
-                <InfoCell large label="Status" valueNode={<StatusBadge status={detail.status} />} />
+                <InfoCell large label="Status" valueNode={<StatusBadge status={displayLeadStatus(detail)} />} />
                 <InfoCell large label="Assigned To" value={detail.assigned_to_detail?.name || 'Unassigned'} />
                 <InfoCell large label="Next Follow-up" value={detail.next_follow_up ? new Date(detail.next_follow_up).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'} />
                 <InfoCell large label="Source" value={detail.source || '—'} />
@@ -41400,7 +41413,7 @@ function LeadListMobileRow({ lead, onOpenLead, onOpenSurvey, onAssign = null, on
             <span className="mt-0.5 block text-[11px] font-semibold text-[#a5b1c7]">Added by {lead.createdByName}</span>
           ) : null}
           <span className="mt-2 flex flex-wrap items-center gap-1.5">
-            <StatusBadge status={lead.status} />
+            <StatusBadge status={displayLeadStatus(lead)} />
             <span className={cx(
               'inline-flex rounded-full px-2 py-1 text-[10px] font-extrabold leading-none',
               lead.surveyStatus === 'Completed' ? 'bg-[#e8f8eb] text-[#18a34a]' : lead.surveyStatus === 'In Progress' ? 'bg-[#fff4df] text-[#b45309]' : 'bg-[#ffe9e6] text-[#e2594c]',
@@ -41642,6 +41655,8 @@ function StatusBadge({ status }) {
       New: 'bg-[#e8f8eb] text-[#18a34a] professional:bg-[#e8eef5] professional:text-[#1e3a5f]',
       'Follow-up': 'bg-[#e8f2ff] text-[#3170e0] professional:bg-[#e8eef5] professional:text-[#2f4d73]',
       Quotation: 'bg-[#fff0dc] text-[#f39b20] professional:bg-[#f7f3eb] professional:text-[#6b5320]',
+      Warm: 'bg-[#fff0dc] text-[#f39b20] professional:bg-[#f7f3eb] professional:text-[#6b5320]',
+      Cool: 'bg-[#e8f2ff] text-[#0b65e5] professional:bg-[#e8eef5] professional:text-[#2f4d73]',
       Won: 'bg-[#e8f8eb] text-[#0d9f4a] professional:bg-[#e8eef5] professional:text-[#1e3a5f]',
       Lost: 'bg-[#ffe9e6] text-[#e2594c] professional:bg-[#f5eeee] professional:text-[#6b3a3a]',
       Hot: 'bg-[#ffe9e6] text-[#e2594c] professional:bg-[#f5eeee] professional:text-[#6b3a3a]',
@@ -41821,7 +41836,7 @@ function RecentLeadRow({ lead, onView }) {
         {lead.customer}
         <span className="font-semibold text-[#8895ab]"> · {lead.project} · {lead.assignedTo.name}</span>
       </span>
-      <StatusBadge status={lead.status} />
+      <StatusBadge status={displayLeadStatus(lead)} />
     </button>
   );
 }

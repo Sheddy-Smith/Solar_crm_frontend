@@ -43,6 +43,9 @@ const DONUT_COLORS = {
 
 const STATUS_BADGE = {
   New: 'bg-[#e8f2ff] text-[#0b65e5]',
+  Hot: 'bg-[#ffe9e6] text-[#e11d48]',
+  Warm: 'bg-[#fff3df] text-[#d97706]',
+  Cool: 'bg-[#e8f2ff] text-[#0b65e5]',
   'Follow-up': 'bg-[#fff3df] text-[#d97706]',
   Quotation: 'bg-[#f3edff] text-[#7c3aed]',
   Won: 'bg-[#e9f8ec] text-[#0d9f4a]',
