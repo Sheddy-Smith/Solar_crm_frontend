@@ -76,6 +76,8 @@ function shouldSkipNetwork(url, status) {
   const u = String(url || '').toLowerCase();
   if (u.includes('/settings/bug-reports')) return true;
   if (u.includes('/auth/login') || u.includes('/auth/refresh')) return true;
+  // Optional Web Push probe — unconfigured keys are not a product outage.
+  if (u.includes('/push-vapid-public-key')) return true;
   if (status === 401 || status === 403) return true;
   return false;
 }

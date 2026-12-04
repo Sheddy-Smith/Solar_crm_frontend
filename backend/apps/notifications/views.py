@@ -78,8 +78,10 @@ class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
 
     @action(detail=False, methods=['get'], url_path='push-vapid-public-key')
     def push_vapid_public_key(self, request):
+        # Optional capability probe — never 503. Missing keys means push is
+        # disabled, not that the API is down (avoids Bug Reports noise).
         if not vapid_configured():
-            return Response({'configured': False, 'publicKey': ''}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+            return Response({'configured': False, 'publicKey': ''})
         return Response({
             'configured': True,
             'publicKey': settings.VAPID_PUBLIC_KEY,

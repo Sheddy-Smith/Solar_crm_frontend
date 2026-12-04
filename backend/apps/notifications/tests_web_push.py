@@ -23,6 +23,20 @@ class PushSubscriptionApiTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(self.user)
 
+    @override_settings(VAPID_PUBLIC_KEY='', VAPID_PRIVATE_KEY='')
+    def test_vapid_public_key_returns_200_when_unconfigured(self):
+        res = self.client.get('/api/v1/notifications/push-vapid-public-key/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertFalse(res.data.get('configured'))
+        self.assertEqual(res.data.get('publicKey'), '')
+
+    @override_settings(VAPID_PUBLIC_KEY='BPtestpublickey', VAPID_PRIVATE_KEY='test-private')
+    def test_vapid_public_key_returns_key_when_configured(self):
+        res = self.client.get('/api/v1/notifications/push-vapid-public-key/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data.get('configured'))
+        self.assertEqual(res.data.get('publicKey'), 'BPtestpublickey')
+
     @override_settings(VAPID_PUBLIC_KEY='BPtestpublickey', VAPID_PRIVATE_KEY='test-private')
     def test_save_and_delete_push_subscription(self):
         res = self.client.post(
