@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <title>Recover — Malwa Solar CRM</title>
     <style>
       body { margin: 0; font-family: Arial, sans-serif; background: #f3f7fb; color: #1e3261; }
@@ -21,14 +22,35 @@
         <h1>Recover Malwa Solar CRM</h1>
         <p>Ye page purana offline cache / service worker clear karta hai. Login data safe rehta hai.</p>
         <button type="button" id="go">Recover now</button>
-        <div id="status"></div>
+        <div id="status">Recovering automatically…</div>
       </div>
     </main>
     <script>
       (function () {
         var status = document.getElementById('status');
         function setStatus(t) { if (status) status.textContent = t; }
-        document.getElementById('go').onclick = function () {
+
+        function appHome() {
+          var path = location.pathname || '/';
+          var base = /^\/crm(\/|$)/i.test(path) ? '/crm/' : '/';
+          return base + '?malwa_recovered=' + Date.now();
+        }
+
+        function hardOpenCrm() {
+          var target = appHome();
+          // Bust any stuck document cache, then hard-navigate to a fresh shell.
+          var bust = target.replace(/\?.*$/, '') + 'index.html?malwa_recovered=' + Date.now();
+          var go = function () { location.replace(target); };
+          if (!window.fetch) {
+            go();
+            return;
+          }
+          fetch(bust, { cache: 'reload', credentials: 'same-origin' })
+            .catch(function () { /* still navigate */ })
+            .then(go);
+        }
+
+        function recover() {
           setStatus('Recovering…');
           var clearCaches = function () {
             if (!window.caches) return Promise.resolve();
@@ -42,17 +64,24 @@
               return Promise.all(regs.map(function (r) { return r.unregister(); }));
             });
           };
+          try { localStorage.removeItem('malwa_ack_build'); } catch (e) {}
+          try { sessionStorage.removeItem('malwa_boot_auto_recover_at'); } catch (e2) {}
+          try { sessionStorage.removeItem('malwa_boot_recovery_at'); } catch (e3) {}
+          try { sessionStorage.removeItem('malwa_asset_auto_recover_at'); } catch (e4) {}
           Promise.all([clearCaches(), unreg()])
             .then(function () {
-              try { localStorage.removeItem('malwa_ack_build'); } catch (e) {}
               setStatus('Done. Opening CRM…');
-              location.replace('/?malwa_recovered=' + Date.now());
+              hardOpenCrm();
             })
             .catch(function () {
               setStatus('Done (with warnings). Opening CRM…');
-              location.replace('/?malwa_recovered=' + Date.now());
+              hardOpenCrm();
             });
-        };
+        }
+
+        document.getElementById('go').onclick = recover;
+        // Auto-run when opened from crash screen / deep link.
+        recover();
       })();
     </script>
   </body>

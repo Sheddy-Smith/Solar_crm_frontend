@@ -38,7 +38,7 @@ const BUILD_ID = createHash('sha1')
   .slice(0, 12);
 const RELEASE_NOTES = String(
   process.env.MALWA_RELEASE_NOTES
-    || 'Standalone app feel: manifest fullscreen/standalone + maskable icons; TWA assetlinks hardened so URL bar (Custom Tab) na aaye.',
+    || 'Mobile boot fix: missing hashed assets no longer return HTML; Recover clears stale offline cache so phone CRM can start again.',
 );
 
 function swBuildIdPlugin() {

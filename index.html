@@ -124,26 +124,11 @@
         window.malwaRecoverCaches = function () {
           var status = document.getElementById('malwa-boot-status');
           if (status) status.textContent = 'Recovering…';
-          var done = function () {
-            var url = location.href.split('#')[0].replace(/([?&])malwa_updated=\d+/g, '').replace(/[?&]$/, '');
-            var sep = url.indexOf('?') >= 0 ? '&' : '?';
-            location.replace(url + sep + 'malwa_recovered=' + Date.now());
-          };
-          var clearCaches = function () {
-            if (!window.caches) return Promise.resolve();
-            return caches.keys().then(function (keys) {
-              return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-            });
-          };
           try { localStorage.removeItem('malwa_ack_build'); } catch (e) {}
           try { sessionStorage.removeItem(AUTO_KEY); } catch (e2) {}
-          if (!('serviceWorker' in navigator)) {
-            clearCaches().then(done).catch(done);
-            return;
-          }
-          navigator.serviceWorker.getRegistrations().then(function (regs) {
-            return Promise.all(regs.map(function (r) { return r.unregister(); }));
-          }).then(clearCaches).then(done).catch(done);
+          var path = location.pathname || '/';
+          var base = /^\/crm(\/|$)/i.test(path) ? '/crm/' : '/';
+          location.replace(base + 'recover.html?from=splash&t=' + Date.now());
         };
         window.addEventListener('malwa-app-ready', hideSplash);
         // Hide splash as soon as React paints into #root.
@@ -212,35 +197,48 @@
 
           var recover = document.getElementById('malwa-recover-cache');
           var reload = document.getElementById('malwa-reload-once');
+          function goRecoverPage() {
+            var path = location.pathname || '/';
+            var base = /^\/crm(\/|$)/i.test(path) ? '/crm/' : '/';
+            location.replace(base + 'recover.html?from=boot&t=' + Date.now());
+          }
+
           if (reload) {
-            reload.onclick = function () { location.reload(); };
+            reload.onclick = function () {
+              var url = location.href.split('#')[0].replace(/([?&])malwa_(updated|recovered)=\d+/g, '').replace(/[?&]$/, '');
+              var sep = url.indexOf('?') >= 0 ? '&' : '?';
+              location.replace(url + sep + 'malwa_recovered=' + Date.now());
+            };
           }
           if (recover) {
             recover.onclick = function () {
               var last = 0;
               try { last = Number(sessionStorage.getItem(RECOVERY_KEY) || 0); } catch (e) {}
               if (last && Date.now() - last < 15000) {
-                alert('Recovery already tried. Open Chrome, update it from Play Store, then reopen Malwa Solar.');
+                goRecoverPage();
                 return;
               }
               try { sessionStorage.setItem(RECOVERY_KEY, String(Date.now())); } catch (e) {}
-              var done = function () { location.reload(); };
-              // Only unregister SW + delete Cache Storage. Never touch localStorage/session CRM data.
-              var clearCaches = function () {
-                if (!window.caches) return Promise.resolve();
-                return caches.keys().then(function (keys) {
-                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-                });
-              };
-              if (!('serviceWorker' in navigator)) {
-                clearCaches().then(done).catch(done);
-                return;
-              }
-              navigator.serviceWorker.getRegistrations().then(function (regs) {
-                return Promise.all(regs.map(function (r) { return r.unregister(); }));
-              }).then(clearCaches).then(done).catch(done);
+              // Hard recovery page clears SW/caches then opens a cache-busted CRM shell.
+              // Plain location.reload() often reuses a stale index that still points at
+              // deleted hashed assets (Unexpected token '<').
+              goRecoverPage();
             };
           }
+        }
+
+        function hardRecoverOnce(detail) {
+          var ASSET_KEY = 'malwa_asset_auto_recover_at';
+          var last = 0;
+          try { last = Number(sessionStorage.getItem(ASSET_KEY) || 0); } catch (e) {}
+          if (last && Date.now() - last < 60000) {
+            showBootError(detail);
+            return;
+          }
+          try { sessionStorage.setItem(ASSET_KEY, String(Date.now())); } catch (e2) {}
+          var path = location.pathname || '/';
+          var base = /^\/crm(\/|$)/i.test(path) ? '/crm/' : '/';
+          location.replace(base + 'recover.html?from=asset&t=' + Date.now());
         }
 
         window.addEventListener('error', function (event) {
@@ -250,7 +248,13 @@
           if (!isSyntax && !isChunk) return;
           var file = (event && (event.filename || (event.target && event.target.src))) || '';
           var line = event && event.lineno ? (':' + event.lineno + ':' + (event.colno || 0)) : '';
-          showBootError(msg + (file ? '\\n' + file + line : ''));
+          var detail = msg + (file ? '\\n' + file + line : '');
+          // Stale hashed asset → HTML shell: auto-recover once before showing the wall.
+          if (isSyntax && /assets\//i.test(String(file)) && /Unexpected token\s+'<'/i.test(msg)) {
+            hardRecoverOnce(detail);
+            return;
+          }
+          showBootError(detail);
         });
 
         window.addEventListener('unhandledrejection', function (event) {

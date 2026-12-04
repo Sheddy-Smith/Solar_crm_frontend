@@ -138,20 +138,38 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(RUNTIME_CACHE);
+
+      // SPA hosts sometimes return index.html (text/html) for missing hashed
+      // assets. Never cache or serve that as JS/CSS — it crashes the app with
+      // "Unexpected token '<'".
+      const isUsableAsset = (response, expectScriptOrStyle) => {
+        if (!response || !response.ok) return false;
+        if (!expectScriptOrStyle) return true;
+        const type = String(response.headers.get('content-type') || '').toLowerCase();
+        if (type.includes('text/html') || type.includes('application/xhtml')) return false;
+        return true;
+      };
+
       if (isScriptOrStyle(url)) {
         try {
           const response = await fetch(request, { credentials: 'same-origin' });
-          if (response && response.ok) {
+          if (isUsableAsset(response, true)) {
             cache.put(request, response.clone());
+            return response;
           }
+          // HTML / 404 masquerading as JS — drop any poisoned cache entry.
+          try { await cache.delete(request); } catch (e) { /* ignore */ }
           if (response) return response;
         } catch (e) {
           /* try cache */
         }
         const cached = await cache.match(request);
-        if (cached) return cached;
-        return new Response('/* offline */', {
-          status: 503,
+        if (cached && isUsableAsset(cached, true)) return cached;
+        if (cached) {
+          try { await cache.delete(request); } catch (e2) { /* ignore */ }
+        }
+        return new Response('/* missing or invalid asset */', {
+          status: 404,
           headers: { 'Content-Type': 'application/javascript' },
         });
       }
@@ -160,7 +178,7 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
       try {
         const response = await fetch(request, { credentials: 'same-origin' });
-        if (response && response.ok) cache.put(request, response.clone());
+        if (isUsableAsset(response, false)) cache.put(request, response.clone());
         return response;
       } catch (e) {
         return new Response('', { status: 503, statusText: 'Offline' });

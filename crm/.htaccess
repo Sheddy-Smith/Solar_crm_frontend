@@ -1,19 +1,40 @@
 AddType application/vnd.android.package-archive .apk
 AddType application/json .json
 AddType application/manifest+json .webmanifest
+AddType application/javascript .js
+AddType text/javascript .js
 
 <IfModule mod_headers.c>
   <FilesMatch "\.apk$">
     Header set Content-Disposition "attachment; filename=malwa-solar.apk"
     Header set Cache-Control "no-cache"
   </FilesMatch>
+  <FilesMatch "^(version\.json|build-id\.json|index\.html)$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+  </FilesMatch>
+  <FilesMatch "^(sw\.js|sw-.*\.js)$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+    Header set Content-Type "application/javascript; charset=UTF-8"
+  </FilesMatch>
+  <FilesMatch "^recover\.html$">
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
+    Header set Pragma "no-cache"
+    Header set Content-Type "text/html; charset=UTF-8"
+  </FilesMatch>
 </IfModule>
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
+  RewriteRule ^\.well-known/assetlinks\.json$ - [L]
   RewriteRule ^index\.html$ - [L]
   RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteRule ^sw-[A-Za-z0-9._-]+\.js$ sw.js [L]
+  RewriteRule ^sw(-[A-Za-z0-9._-]+)?\.js$ - [L]
+  RewriteRule ^assets/ - [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
-  RewriteRule . /index.html [L]
+  RewriteRule . index.html [L]
 </IfModule>
