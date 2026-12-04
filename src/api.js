@@ -445,6 +445,19 @@ async function requestUncached(path, { method = 'GET', body, auth = true, timeou
     if (!res.ok) {
       const msg = data.detail || data.message || Object.values(data).flat().join(' ') || `HTTP ${res.status}`;
       finishInspect({ status: res.status, ok: false, responseBytes: rawText.length, error: msg });
+      try {
+        if (typeof window !== 'undefined' && typeof window.malwaReportApiFailure === 'function') {
+          window.malwaReportApiFailure({
+            method,
+            path,
+            status: res.status,
+            message: msg,
+            url: `${API_BASE}${path}`,
+          });
+        }
+      } catch {
+        /* ignore bug-capture failures */
+      }
       throw new Error(msg);
     }
 
@@ -461,6 +474,19 @@ async function requestUncached(path, { method = 'GET', body, auth = true, timeou
     }
     if (!String(error?.message || '').includes('Network simulator')) {
       finishInspect({ status: 0, ok: false, error: error?.message || 'request failed' });
+      try {
+        if (typeof window !== 'undefined' && typeof window.malwaReportApiFailure === 'function') {
+          window.malwaReportApiFailure({
+            method,
+            path,
+            status: 0,
+            message: error?.message || 'request failed',
+            url: `${API_BASE}${path}`,
+          });
+        }
+      } catch {
+        /* ignore */
+      }
     }
     throw error;
   } finally {

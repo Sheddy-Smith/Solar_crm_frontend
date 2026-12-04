@@ -1,8 +1,8 @@
 import { settingsApi, tokenStore } from '../api.js';
 
 const QUEUE_KEY = 'malwa_auto_bug_queue';
-const MAX_PER_SESSION = 40;
-const MAX_QUEUE = 40;
+const MAX_PER_SESSION = 60;
+const MAX_QUEUE = 60;
 const sent = new Set();
 let posted = 0;
 let flushTimer = 0;
@@ -34,7 +34,7 @@ function clientTimestamp() {
 }
 
 function fingerprint(title, path) {
-  const raw = `${title}|${path.split('?')[0]}`.slice(0, 180);
+  const raw = `${title}|${String(path || '').split('?')[0]}`.slice(0, 180);
   let hash = 0;
   for (let i = 0; i < raw.length; i += 1) hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
   return `auto-${hash.toString(16)}`;
@@ -54,17 +54,30 @@ function shouldSkip(text) {
   const value = String(text || '').toLowerCase();
   if (!value.trim()) return true;
   return (
-    value.includes('bug-reports')
-    || value.includes('resizeobserver')
+    // Never recurse while saving bug reports.
+    value.includes('/settings/bug-reports')
+    || value.includes('bug-reports/')
+    || value.includes('resizeobserver loop')
     || value.includes('vite_api_url is not set')
     || value.includes('script error.')
     || value.includes('chrome-extension://')
     || value.includes('moz-extension://')
-    // Transient PWA update noise (stale hashed SW → SPA HTML MIME). Root-fixed in .htaccess.
     || value.includes('failed to update a serviceworker')
     || value.includes('unsupported mime type')
     || (value.includes('serviceworker') && value.includes('invalid state'))
+    // Auth noise — not product bugs.
+    || value.includes('session expired. please login again')
+    || value.includes('/auth/login/')
+    || value.includes('/auth/refresh/')
   );
+}
+
+function shouldSkipNetwork(url, status) {
+  const u = String(url || '').toLowerCase();
+  if (u.includes('/settings/bug-reports')) return true;
+  if (u.includes('/auth/login') || u.includes('/auth/refresh')) return true;
+  if (status === 401 || status === 403) return true;
+  return false;
 }
 
 function readQueue() {
@@ -93,7 +106,7 @@ export function queueAutoBugReport(title, body, extra = {}) {
   const path = String(extra.path || pagePath()).slice(0, 480);
   const url = String(extra.url || pageUrl()).slice(0, 500);
   const at = String(extra.at || clientTimestamp());
-  const key = fingerprint(cleanTitle, path);
+  const key = fingerprint(`${cleanTitle}|${extra.networkUrl || ''}`, path);
   const entry = {
     title: cleanTitle,
     body: [
@@ -101,6 +114,8 @@ export function queueAutoBugReport(title, body, extra = {}) {
       '',
       `URL: ${url}`,
       `Time: ${at}`,
+      extra.networkUrl ? `Request: ${extra.networkUrl}` : '',
+      extra.status ? `Status: ${extra.status}` : '',
       extra.build ? `Build: ${extra.build}` : '',
     ].filter(Boolean).join('\n').slice(0, 4000),
     path,
@@ -139,6 +154,28 @@ function postAuto(title, body, extra = {}) {
   });
 }
 
+/** Called from api.js when an HTTP request fails. */
+export function reportApiFailure({ method, path, status, message, url } = {}) {
+  const statusCode = Number(status) || 0;
+  const requestUrl = String(url || path || '').slice(0, 500);
+  if (shouldSkipNetwork(requestUrl, statusCode)) return;
+  if (statusCode && statusCode < 400) return;
+  const verb = String(method || 'GET').toUpperCase();
+  const title = statusCode
+    ? `API ${statusCode}: ${verb} ${String(path || requestUrl).slice(0, 120)}`
+    : `API failed: ${verb} ${String(path || requestUrl).slice(0, 120)}`;
+  postAuto(
+    title,
+    [
+      message || title,
+      `Method: ${verb}`,
+      statusCode ? `Status: ${statusCode}` : '',
+      `Request: ${requestUrl}`,
+    ].filter(Boolean).join('\n'),
+    { networkUrl: requestUrl, status: statusCode || undefined },
+  );
+}
+
 export function flushAutoBugQueue() {
   if (!tokenStore.getAccess() || posted >= MAX_PER_SESSION) return;
   const queue = readQueue();
@@ -160,20 +197,25 @@ export function flushAutoBugQueue() {
       path: String(entry.path || pagePath()).slice(0, 480),
       source: 'auto',
       fingerprint: key,
+    }).then(() => {
+      writeQueue(readQueue().filter((row) => row && row.fingerprint !== key));
     }).catch(() => {
       sent.delete(key);
       posted = Math.max(0, posted - 1);
       remaining.push(entry);
+      writeQueue([...readQueue().filter((row) => row && row.fingerprint !== key), entry].slice(-MAX_QUEUE));
     });
   });
-  writeQueue(remaining);
+  if (remaining.length) {
+    /* catch handlers re-queue failures */
+  }
 }
 
 function scheduleFlush() {
   window.clearTimeout(flushTimer);
   flushTimer = window.setTimeout(() => {
     flushAutoBugQueue();
-  }, 1200);
+  }, 800);
 }
 
 function buildIdFromDom() {
@@ -185,28 +227,128 @@ function buildIdFromDom() {
   }
 }
 
-export function installConsoleBugCapture() {
-  if (typeof window === 'undefined' || installed || window.__malwaBugCapture) return;
-  installed = true;
-  window.__malwaBugCapture = true;
-
-  // Expose for classic index.html boot handlers (Chrome 61 / phone WebView).
-  window.malwaQueueBugReport = function malwaQueueBugReport(title, body, extra) {
-    queueAutoBugReport(title, body, extra || {});
-    scheduleFlush();
+function installFetchHook() {
+  if (typeof window.fetch !== 'function' || window.__malwaFetchBugHook) return;
+  window.__malwaFetchBugHook = true;
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = async function malwaFetch(input, init) {
+    const method = String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
+    let requestUrl = '';
+    try {
+      requestUrl = typeof input === 'string' ? input : (input?.url || String(input));
+    } catch {
+      requestUrl = '';
+    }
+    try {
+      const response = await nativeFetch(input, init);
+      if (response && !response.ok && !shouldSkipNetwork(requestUrl, response.status)) {
+        let detail = '';
+        try {
+          const clone = response.clone();
+          detail = (await clone.text()).slice(0, 500);
+        } catch {
+          detail = '';
+        }
+        reportApiFailure({
+          method,
+          path: requestUrl.replace(/^https?:\/\/[^/]+/i, ''),
+          status: response.status,
+          message: detail || `HTTP ${response.status}`,
+          url: requestUrl,
+        });
+      }
+      return response;
+    } catch (error) {
+      if (error?.name !== 'AbortError' && !shouldSkipNetwork(requestUrl, 0)) {
+        reportApiFailure({
+          method,
+          path: requestUrl.replace(/^https?:\/\/[^/]+/i, ''),
+          status: 0,
+          message: error?.message || 'Network request failed',
+          url: requestUrl,
+        });
+      }
+      throw error;
+    }
   };
-  window.malwaFlushBugReports = flushAutoBugQueue;
+}
 
+function installXhrHook() {
+  if (typeof XMLHttpRequest === 'undefined' || XMLHttpRequest.prototype.__malwaBugHook) return;
+  XMLHttpRequest.prototype.__malwaBugHook = true;
+  const open = XMLHttpRequest.prototype.open;
+  const send = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function malwaXhrOpen(method, url, ...rest) {
+    this.__malwaMethod = method;
+    this.__malwaUrl = url;
+    return open.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function malwaXhrSend(...args) {
+    this.addEventListener('loadend', () => {
+      const status = Number(this.status) || 0;
+      const url = String(this.__malwaUrl || '');
+      if (!status || status < 400) return;
+      if (shouldSkipNetwork(url, status)) return;
+      reportApiFailure({
+        method: this.__malwaMethod || 'GET',
+        path: url.replace(/^https?:\/\/[^/]+/i, ''),
+        status,
+        message: `XHR HTTP ${status}`,
+        url,
+      });
+    });
+    return send.apply(this, args);
+  };
+}
+
+function installConsoleHooks() {
   const originalError = console.error.bind(console);
   console.error = (...args) => {
     originalError(...args);
     const text = args.map(formatArg).join(' ').trim();
     const title = text.split('\n')[0] || 'Console error';
-    postAuto(title, text);
+    postAuto(title, text, { build: buildIdFromDom() });
   };
 
+  const originalWarn = console.warn.bind(console);
+  console.warn = (...args) => {
+    originalWarn(...args);
+    const text = args.map(formatArg).join(' ').trim();
+    // Capture product-relevant warnings (charts, deprecations, failed loads).
+    const lower = text.toLowerCase();
+    const interesting = (
+      lower.includes('error')
+      || lower.includes('fail')
+      || lower.includes('invalid')
+      || lower.includes('greater than 0')
+      || lower.includes('width(')
+      || lower.includes('height(')
+      || lower.includes('cannot')
+      || lower.includes('warning:')
+    );
+    if (!interesting) return;
+    const title = `Warn: ${(text.split('\n')[0] || 'Console warning').slice(0, 160)}`;
+    postAuto(title, text, { build: buildIdFromDom() });
+  };
+}
+
+export function installConsoleBugCapture() {
+  if (typeof window === 'undefined' || installed || window.__malwaBugCapture) return;
+  installed = true;
+  window.__malwaBugCapture = true;
+
+  window.malwaQueueBugReport = function malwaQueueBugReport(title, body, extra) {
+    queueAutoBugReport(title, body, extra || {});
+    scheduleFlush();
+  };
+  window.malwaFlushBugReports = flushAutoBugQueue;
+  window.malwaReportApiFailure = reportApiFailure;
+
+  installConsoleHooks();
+  installFetchHook();
+  installXhrHook();
+
   window.addEventListener('error', (event) => {
-    // Resource load failures (script/link/img) — common on phone after stale deploys.
     const target = event?.target;
     if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK' || target.tagName === 'IMG')) {
       const src = target.src || target.href || '';
@@ -214,7 +356,7 @@ export function installConsoleBugCapture() {
         postAuto(
           `Failed to load ${target.tagName.toLowerCase()}`,
           [`Failed to load ${target.tagName.toLowerCase()}: ${src}`, `URL: ${pageUrl()}`, `Time: ${clientTimestamp()}`].join('\n'),
-          { build: buildIdFromDom() },
+          { build: buildIdFromDom(), networkUrl: src },
         );
       }
       return;
@@ -238,12 +380,11 @@ export function installConsoleBugCapture() {
     );
   });
 
-  // Flush anything queued during boot / before auth.
   flushAutoBugQueue();
   scheduleFlush();
   window.setInterval(() => {
     if (tokenStore.getAccess()) flushAutoBugQueue();
-  }, 15000);
+  }, 10000);
 
   window.addEventListener('storage', (event) => {
     if (event.key === 'malwa_access' && event.newValue) flushAutoBugQueue();
