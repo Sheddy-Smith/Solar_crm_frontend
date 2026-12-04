@@ -163,15 +163,118 @@
       (function () {
         var shown = false;
         var RECOVERY_KEY = 'malwa_boot_recovery_at';
+        var QUEUE_KEY = 'malwa_auto_bug_queue';
+        var MAX_QUEUE = 40;
 
         function buildId() {
           var meta = document.querySelector('meta[name="malwa-build-id"]');
           return (meta && meta.getAttribute('content')) || 'unknown';
         }
 
+        function apiBase() {
+          if (window.__MALWA_API_BASE__) return String(window.__MALWA_API_BASE__).replace(/\/$/, '');
+          var meta = document.querySelector('meta[name="malwa-api-base"]');
+          if (meta && meta.getAttribute('content')) return String(meta.getAttribute('content')).replace(/\/$/, '');
+          var host = (location.hostname || '').toLowerCase();
+          if (host === 'crm.ecomalwa.com' || host.indexOf('ecomalwa.com') !== -1) {
+            return 'https://api.crm.ecomalwa.com/api/v1';
+          }
+          return '/api/v1';
+        }
+
+        function clientTime() {
+          try { return new Date().toLocaleString('en-IN', { hour12: true }); }
+          catch (e) { return String(Date.now()); }
+        }
+
+        function fingerprint(title, path) {
+          var raw = String(title || '') + '|' + String(path || '').split('?')[0];
+          raw = raw.slice(0, 180);
+          var hash = 0;
+          for (var i = 0; i < raw.length; i += 1) hash = (hash * 31 + raw.charCodeAt(i)) >>> 0;
+          return 'auto-' + hash.toString(16);
+        }
+
+        function readQueue() {
+          try {
+            var list = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+            return Array.isArray(list) ? list : [];
+          } catch (e) { return []; }
+        }
+
+        function writeQueue(list) {
+          try { localStorage.setItem(QUEUE_KEY, JSON.stringify(list.slice(-MAX_QUEUE))); } catch (e) {}
+        }
+
+        // Classic JS queue used before React/modules load (phone WebView boot crashes).
+        window.malwaQueueBugReport = function (title, body, extra) {
+          extra = extra || {};
+          var cleanTitle = String(title || 'Boot error').replace(/\s+/g, ' ').trim().slice(0, 180) || 'Boot error';
+          var url = String(extra.url || location.href || '/').slice(0, 500);
+          var path = String(extra.path || (('CRM ' + (location.pathname || '/') + (location.search || '')).slice(0, 480)));
+          var at = String(extra.at || clientTime());
+          var build = String(extra.build || buildId());
+          var cleanBody = [
+            String(body || cleanTitle).slice(0, 3500),
+            '',
+            'URL: ' + url,
+            'Time: ' + at,
+            'Build: ' + build,
+          ].join('\n').slice(0, 4000);
+          var key = fingerprint(cleanTitle, path);
+          var queue = readQueue().filter(function (row) { return row && row.fingerprint !== key; });
+          var entry = {
+            title: cleanTitle,
+            body: cleanBody,
+            path: path,
+            url: url,
+            at: at,
+            fingerprint: key,
+            source: 'auto',
+          };
+          queue.push(entry);
+          writeQueue(queue);
+
+          // Best-effort immediate POST when a login token already exists (TWA / phone).
+          var token = '';
+          try { token = localStorage.getItem('malwa_access') || ''; } catch (e) {}
+          if (!token || !window.fetch) return entry;
+          try {
+            fetch(apiBase() + '/settings/bug-reports/', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token,
+              },
+              body: JSON.stringify({
+                title: entry.title,
+                body: entry.body,
+                path: entry.path,
+                source: 'auto',
+                fingerprint: entry.fingerprint,
+              }),
+              keepalive: true,
+            }).then(function (res) {
+              if (!res || !res.ok) return;
+              writeQueue(readQueue().filter(function (row) {
+                return row && row.fingerprint !== entry.fingerprint;
+              }));
+            }).catch(function () {});
+          } catch (e2) {}
+          return entry;
+        };
+
+        function queueBootBug(detail) {
+          if (typeof window.malwaQueueBugReport !== 'function') return;
+          var text = String(detail || 'Boot error');
+          var title = text.split('\n')[0].slice(0, 180) || 'Boot error';
+          window.malwaQueueBugReport(title, text, { build: buildId() });
+        }
+
         function showBootError(detail) {
           if (shown) return;
           shown = true;
+          queueBootBug(detail);
           var root = document.getElementById('root');
           if (!root) return;
           try {
@@ -228,6 +331,7 @@
         }
 
         function hardRecoverOnce(detail) {
+          queueBootBug(detail);
           var ASSET_KEY = 'malwa_asset_auto_recover_at';
           var last = 0;
           try { last = Number(sessionStorage.getItem(ASSET_KEY) || 0); } catch (e) {}
@@ -243,23 +347,30 @@
 
         window.addEventListener('error', function (event) {
           var msg = (event && event.message) || '';
+          var target = event && event.target;
+          // Capture script/link load failures on phone (stale hashed assets).
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            var src = target.src || target.href || '';
+            if (src) queueBootBug('Failed to load ' + String(target.tagName).toLowerCase() + '\n' + src);
+          }
           var isSyntax = msg.indexOf('Unexpected token') !== -1 || msg.indexOf('SyntaxError') !== -1;
           var isChunk = msg.indexOf('Loading chunk') !== -1 || msg.indexOf('Failed to fetch') !== -1;
           if (!isSyntax && !isChunk) return;
           var file = (event && (event.filename || (event.target && event.target.src))) || '';
           var line = event && event.lineno ? (':' + event.lineno + ':' + (event.colno || 0)) : '';
-          var detail = msg + (file ? '\\n' + file + line : '');
+          var detail = msg + (file ? '\n' + file + line : '');
           // Stale hashed asset → HTML shell: auto-recover once before showing the wall.
           if (isSyntax && /assets\//i.test(String(file)) && /Unexpected token\s+'<'/i.test(msg)) {
             hardRecoverOnce(detail);
             return;
           }
           showBootError(detail);
-        });
+        }, true);
 
         window.addEventListener('unhandledrejection', function (event) {
           var reason = event && event.reason;
           var msg = reason && (reason.message || String(reason)) || 'Unhandled promise rejection';
+          queueBootBug(String(msg));
           if (String(msg).indexOf('Loading CSS chunk') === -1 && String(msg).indexOf('Failed to fetch dynamically imported module') === -1) return;
           showBootError(String(msg));
         });

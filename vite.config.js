@@ -45,9 +45,10 @@ function swBuildIdPlugin() {
   return {
     name: 'malwa-sw-build-id',
     transformIndexHtml(html) {
+      const apiBase = String(process.env.VITE_API_URL || 'https://api.crm.ecomalwa.com/api/v1').replace(/\/$/, '');
       return html.replace(
         '<head>',
-        `<head>\n    <meta name="malwa-build-id" content="${BUILD_ID}" />\n    <meta name="malwa-release-version" content="${RELEASE_VERSION}" />`,
+        `<head>\n    <meta name="malwa-build-id" content="${BUILD_ID}" />\n    <meta name="malwa-release-version" content="${RELEASE_VERSION}" />\n    <meta name="malwa-api-base" content="${apiBase}" />\n    <script>window.__MALWA_API_BASE__=${JSON.stringify(apiBase)};</script>`,
       );
     },
     closeBundle() {

@@ -43,9 +43,14 @@ export const tokenStore = {
   set: (access, refresh) => {
     if (access) localStorage.setItem(TOKEN_KEY, access);
     // undefined = leave refresh unchanged; null/'' = clear after rotation wipe
-    if (refresh === undefined) return;
-    if (refresh === null || refresh === '') localStorage.removeItem(REFRESH_KEY);
-    else localStorage.setItem(REFRESH_KEY, refresh);
+    if (refresh !== undefined) {
+      if (refresh === null || refresh === '') localStorage.removeItem(REFRESH_KEY);
+      else localStorage.setItem(REFRESH_KEY, refresh);
+    }
+    // Flush boot/console errors queued before auth (phone load crashes, etc.).
+    if (access && typeof window !== 'undefined' && typeof window.malwaFlushBugReports === 'function') {
+      try { window.malwaFlushBugReports(); } catch { /* ignore */ }
+    }
   },
   clear: () => {
     localStorage.removeItem(TOKEN_KEY);

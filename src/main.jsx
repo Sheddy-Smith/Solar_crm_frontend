@@ -6,7 +6,7 @@ import { enableCrmTableColumnResize } from './lib/crmTableResize.js';
 import { enableNativeEditShortcuts } from './lib/nativeEditShortcuts.js';
 import { registerServiceWorker } from './lib/pwaInstall.js';
 import { initI18n } from './i18n/index.js';
-import { installConsoleBugCapture } from './lib/consoleBugCapture.js';
+import { flushAutoBugQueue, installConsoleBugCapture, queueAutoBugReport } from './lib/consoleBugCapture.js';
 import { bootstrapAnimationScales } from './lib/animationScale.js';
 import { AnimationScaleProvider } from './hooks/useAnimationScale.jsx';
 import { installDebugLogBridge } from './developer/index.js';
@@ -34,6 +34,15 @@ class ErrorBoundary extends React.Component {
   }
   componentDidCatch(error, info) {
     console.error('App crashed:', error, info);
+    try {
+      queueAutoBugReport(
+        error?.message || 'React render crash',
+        [error?.stack || String(error), info?.componentStack || ''].filter(Boolean).join('\n'),
+      );
+      flushAutoBugQueue();
+    } catch {
+      /* ignore */
+    }
   }
   render() {
     if (this.state.hasError) {
