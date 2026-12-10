@@ -14,7 +14,14 @@ bind = os.environ.get('GUNICORN_BIND') or f"0.0.0.0:{os.environ.get('PORT', '800
 #   8 vCPU / 16GB → WEB_CONCURRENCY=9–15 GUNICORN_THREADS=2–4
 # Never raise workers while remote MySQL has a low max_connections_per_hour.
 workers = int(os.environ.get('WEB_CONCURRENCY', '2'))
-threads = int(os.environ.get('GUNICORN_THREADS', '2'))
+# threads>1 silently switches Gunicorn to gthread even when worker_class=sync.
+# gthread orphaned CONN_MAX_AGE pools and burned Hostinger MySQL
+# max_connections_per_hour (500) → mass HTTP 500 (unread-count, site_survey, …).
+threads = int(os.environ.get('GUNICORN_THREADS', '1'))
+if threads > 1 and worker_class == 'sync':
+    # Prefer more sync workers over threaded workers on shared remote MySQL.
+    workers = max(workers, min(workers * threads, int(os.environ.get('WEB_CONCURRENCY_CAP', '4'))))
+    threads = 1
 
 timeout = int(os.environ.get('GUNICORN_TIMEOUT', '120'))
 graceful_timeout = int(os.environ.get('GUNICORN_GRACEFUL_TIMEOUT', '30'))

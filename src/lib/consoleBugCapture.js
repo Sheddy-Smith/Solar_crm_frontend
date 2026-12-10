@@ -69,6 +69,11 @@ function shouldSkip(text) {
     || value.includes('session expired. please login again')
     || value.includes('/auth/login/')
     || value.includes('/auth/refresh/')
+    || value.includes('version.json')
+    || value.includes('build-id.json')
+    || value.includes('/api/v1/health')
+    || value.includes('api failed: get ./version.json')
+    || value.includes('api failed: get /api/v1/health')
   );
 }
 
@@ -78,7 +83,28 @@ function shouldSkipNetwork(url, status) {
   if (u.includes('/auth/login') || u.includes('/auth/refresh')) return true;
   // Optional Web Push probe — unconfigured keys are not a product outage.
   if (u.includes('/push-vapid-public-key')) return true;
+  // App-update + keep-alive probes — transient offline/deploy blips, not product bugs.
+  if (u.includes('version.json') || u.includes('build-id.json')) return true;
+  if (u.includes('/health/') || u.endsWith('/health') || u.includes('/ready/')) return true;
+  // Network abort / Failed to fetch with no HTTP status during tab sleep or SW swap.
+  if (!status && (u.includes('version.json') || u.includes('/health') || u.includes('/ready'))) return true;
+  // Offline / API restart blips — browser "Failed to fetch" with status 0.
+  if (!status) return true;
   if (status === 401 || status === 403) return true;
+  // Brief 502/503 while API restarts after deploy (keep-alive / diagnostics only).
+  if ((status === 502 || status === 503) && (u.includes('/health') || u.includes('/ready'))) {
+    return true;
+  }
+  return false;
+}
+
+function shouldSkipAssetLoad(src) {
+  const u = String(src || '').toLowerCase();
+  if (!u) return true;
+  // Hashed Vite assets / SW shells fail briefly mid-deploy or during SW claim.
+  // Real product crashes still surface via console.error / Unexpected token.
+  if (u.includes('/assets/')) return true;
+  if (/\/sw(?:-[\da-f]+)?\.js(?:\?|$)/i.test(u)) return true;
   return false;
 }
 
@@ -328,6 +354,10 @@ function installConsoleHooks() {
       || lower.includes('cannot')
       || lower.includes('warning:')
     );
+    // Recharts container size warnings are layout noise, not product defects.
+    if (lower.includes('width(-1)') || lower.includes('height(-1)') || lower.includes('chart should be greater than 0')) {
+      return;
+    }
     if (!interesting) return;
     const title = `Warn: ${(text.split('\n')[0] || 'Console warning').slice(0, 160)}`;
     postAuto(title, text, { build: buildIdFromDom() });
@@ -354,7 +384,7 @@ export function installConsoleBugCapture() {
     const target = event?.target;
     if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK' || target.tagName === 'IMG')) {
       const src = target.src || target.href || '';
-      if (src) {
+      if (src && !shouldSkipAssetLoad(src) && !shouldSkipNetwork(src, 0)) {
         postAuto(
           `Failed to load ${target.tagName.toLowerCase()}`,
           [`Failed to load ${target.tagName.toLowerCase()}: ${src}`, `URL: ${pageUrl()}`, `Time: ${clientTimestamp()}`].join('\n'),

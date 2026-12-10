@@ -151,8 +151,14 @@ self.addEventListener('fetch', (event) => {
       };
 
       if (isScriptOrStyle(url)) {
+        const fetchAsset = () => fetch(request, { credentials: 'same-origin' });
         try {
-          const response = await fetch(request, { credentials: 'same-origin' });
+          let response = await fetchAsset();
+          // One quick retry — deploy races / brief Hostinger blips used to surface
+          // as "Failed to load script .../polyfills-*.js" in Bug Reports.
+          if (!response || !response.ok) {
+            try { response = await fetchAsset(); } catch (retryErr) { /* fall through */ }
+          }
           if (isUsableAsset(response, true)) {
             cache.put(request, response.clone());
             return response;
@@ -168,10 +174,9 @@ self.addEventListener('fetch', (event) => {
         if (cached) {
           try { await cache.delete(request); } catch (e2) { /* ignore */ }
         }
-        return new Response('/* missing or invalid asset */', {
-          status: 404,
-          headers: { 'Content-Type': 'application/javascript' },
-        });
+        // Prefer a hard miss over a stub body — lets the page recover on reload
+        // instead of executing "/* missing */" as a module.
+        return Response.error();
       }
 
       const cached = await cache.match(request);
