@@ -104,6 +104,7 @@ function shouldSkipAssetLoad(src) {
   // Hashed Vite assets / SW shells fail briefly mid-deploy or during SW claim.
   // Real product crashes still surface via console.error / Unexpected token.
   if (u.includes('/assets/')) return true;
+  if (u.includes('/brand/') || u.includes('/icons/') || u.includes('/quotation-')) return true;
   if (/\/sw(?:-[\da-f]+)?\.js(?:\?|$)/i.test(u)) return true;
   return false;
 }
@@ -394,6 +395,10 @@ export function installConsoleBugCapture() {
       return;
     }
     const title = event?.message || 'Window error';
+    // Empty "Window error" / Script error. with no stack is cross-origin noise.
+    if (!event?.message || String(event.message).toLowerCase() === 'script error.' || String(event.message).toLowerCase() === 'window error') {
+      return;
+    }
     const where = event?.filename ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}` : '';
     postAuto(
       title,
