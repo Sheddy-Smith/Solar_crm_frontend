@@ -127,9 +127,16 @@ class LeadViewSet(viewsets.ModelViewSet):
         # Lead → Assign in the permission matrix (Settings → Roles).
         # Successful Save/Update bumps last_activity_at so the lead rises to top of Lead List.
         if is_lead_scoped(user) and not can_manage_leads(user):
-            serializer.save(assigned_to=serializer.instance.assigned_to, last_activity_at=timezone.now())
+            lead = serializer.save(assigned_to=serializer.instance.assigned_to, last_activity_at=timezone.now())
         else:
-            serializer.save(last_activity_at=timezone.now())
+            lead = serializer.save(last_activity_at=timezone.now())
+        # Edit Lead lat/lng must also land on Site Survey GPS — otherwise
+        # Survey UI / badge still look "incomplete" after a successful update.
+        try:
+            from apps.projects.survey_lead_sync import sync_survey_location_from_lead
+            sync_survey_location_from_lead(lead)
+        except Exception:
+            pass
 
     def perform_destroy(self, instance):
         user = self.request.user

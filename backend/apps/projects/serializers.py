@@ -227,6 +227,11 @@ class SiteSurveySerializer(serializers.ModelSerializer):
                 data['capacity_required_kw'] = str(lead.estimated_capacity)
             if not data.get('customer_confirmation_mobile'):
                 data['customer_confirmation_mobile'] = lead.mobile_number or ''
+            # Prefill survey GPS from Edit Lead location when survey coords are blank.
+            if not data.get('latitude') and lead.latitude:
+                data['latitude'] = lead.latitude
+            if not data.get('longitude') and lead.longitude:
+                data['longitude'] = lead.longitude
         if not data.get('material_checklist'):
             data['material_checklist'] = SiteSurvey.default_material_checklist()
         self._fill_equipment_defaults(instance, data)

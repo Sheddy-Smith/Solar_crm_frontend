@@ -35046,8 +35046,10 @@ function LeadFormModal({ mode = 'create', lead, projectContext = null, projectCr
       address: fd.get('address') || undefined,
       city: fd.get('city') || undefined,
       state: fd.get('state') || undefined,
-      latitude: fd.get('latitude') || undefined,
-      longitude: fd.get('longitude') || undefined,
+      // Always send coords (including '') so PATCH persists location and
+      // backend can sync Site Survey GPS. `undefined` was dropping the fields.
+      latitude: String(fd.get('latitude') || '').trim(),
+      longitude: String(fd.get('longitude') || '').trim(),
     };
 
     try {
@@ -35200,19 +35202,26 @@ function LeadFormModal({ mode = 'create', lead, projectContext = null, projectCr
                   onChange={setLeadBucket}
                   locked={false}
                 />
-                {mode === 'edit' ? (
-                  <span className={cx(
-                    'inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-extrabold',
-                    (detail || {}).site_survey?.status === 'Completed'
-                      ? 'border-[#ddd6fe] bg-[#f5f3ff] text-[#6d28d9]'
-                      : (detail || {}).site_survey?.status === 'In Progress'
-                        ? 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
-                        : 'border-[#e2e8f0] bg-[#f8fafc] text-[#64748b]',
-                  )}>
-                    {(detail || {}).site_survey?.status === 'Completed' ? <CheckCircle2 className="size-3.5" /> : <MapPin className="size-3.5" />}
-                    Survey: {(detail || {}).site_survey?.status || 'Pending'}
-                  </span>
-                ) : null}
+                {mode === 'edit' ? (() => {
+                  const surveyStatus = (detail || {}).survey_status
+                    || (detail || {}).site_survey?.status
+                    || 'Pending';
+                  const completed = surveyStatus === 'Completed';
+                  const inProgress = surveyStatus === 'In Progress';
+                  return (
+                    <span className={cx(
+                      'inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] font-extrabold',
+                      completed
+                        ? 'border-[#ddd6fe] bg-[#f5f3ff] text-[#6d28d9]'
+                        : inProgress
+                          ? 'border-[#fde68a] bg-[#fffbeb] text-[#b45309]'
+                          : 'border-[#e2e8f0] bg-[#f8fafc] text-[#64748b]',
+                    )}>
+                      {completed ? <CheckCircle2 className="size-3.5" /> : <MapPin className="size-3.5" />}
+                      Survey: {surveyStatus}
+                    </span>
+                  );
+                })() : null}
                 {mode === 'edit' && ((detail || {}).created_at_display || (detail || {}).created_at) ? (
                   <span
                     className="inline-flex h-9 items-center rounded-full border border-[#dbeafe] bg-[#eff6ff] px-3 text-[12px] font-extrabold text-[#1d4ed8]"
@@ -35341,10 +35350,13 @@ function LeadFormModal({ mode = 'create', lead, projectContext = null, projectCr
             </LeadFormSection>
 
             <LeadFormSection title="4. Location Information" titleSuffix="(Optional)" icon={MapPin} tone="warning">
-              <LeadTextarea label="Address" icon={MapPin} placeholder="Enter full address" name="address" defaultValue={d.address} />
+              <p className="-mt-1 mb-1 text-[12px] font-bold text-[#7386a3]">
+                Lat/Long save customer GPS on this lead and Site Survey. &quot;Survey: Pending / Completed&quot; badge Site Survey form (photos, roof, GPS) se aata hai — sirf coordinates se Survey Complete nahi hota.
+              </p>
+              <LeadTextarea label="Address" icon={MapPin} placeholder="Enter full address" name="address" defaultValue={d.address || d.site_survey?.site_address || ''} />
               <div className="grid gap-4 lg:grid-cols-2">
-                <LeadInput label="Latitude" optional icon={MapPin} placeholder="Enter latitude" name="latitude" defaultValue={d.latitude} />
-                <LeadInput label="Longitude" optional icon={MapPin} placeholder="Enter longitude" name="longitude" defaultValue={d.longitude} />
+                <LeadInput label="Latitude" optional icon={MapPin} placeholder="Enter latitude" name="latitude" defaultValue={d.latitude || d.site_survey?.latitude || ''} />
+                <LeadInput label="Longitude" optional icon={MapPin} placeholder="Enter longitude" name="longitude" defaultValue={d.longitude || d.site_survey?.longitude || ''} />
               </div>
             </LeadFormSection>
 
@@ -35522,7 +35534,24 @@ function LeadFormModal({ mode = 'create', lead, projectContext = null, projectCr
           leadId={lead.id}
           customerName={d.customer_name}
           onClose={() => setSurveyModalOpen(false)}
-          onSaved={(saved) => setDetail((prev) => ({ ...prev, site_survey: saved }))}
+          onSaved={(saved) => {
+            if (saved && typeof saved === 'object') {
+              setDetail((prev) => ({
+                ...prev,
+                site_survey: saved,
+                latitude: saved.latitude || prev?.latitude || '',
+                longitude: saved.longitude || prev?.longitude || '',
+              }));
+              setFormSeed((n) => n + 1);
+              return;
+            }
+            // Refresh authoritative lead detail (status + GPS) after survey close.
+            leadApi.get(lead.id).then((data) => {
+              if (!data) return;
+              setDetail(data);
+              setFormSeed((n) => n + 1);
+            }).catch(() => {});
+          }}
           onNotify={onNotify}
         />
       ) : null}
@@ -35578,9 +35607,9 @@ function LeadSiteSurveyModal({ leadId, customerName, onClose, onSaved, onNotify 
         ) : (
           <SiteSurveyFullForm
             projectId={projectId}
-            onClose={() => { onSaved?.(); onClose(); }}
+            onClose={() => { onClose(); onSaved?.(); }}
             onNotify={onNotify}
-            onStatusSaved={() => onSaved?.()}
+            onStatusSaved={(saved) => onSaved?.(saved)}
           />
         )}
       </div>

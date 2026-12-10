@@ -380,6 +380,7 @@ class LeadDetailSerializer(serializers.ModelSerializer):
     approvals = AdminApprovalSerializer(many=True, read_only=True)
     site_survey = LeadSiteSurveySerializer(read_only=True)
     created_at_display = serializers.SerializerMethodField()
+    survey_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Lead
@@ -398,6 +399,10 @@ class LeadDetailSerializer(serializers.ModelSerializer):
     def get_follow_ups(self, obj):
         qs = obj.follow_ups.filter(is_deleted=False)
         return FollowUpSerializer(qs, many=True).data
+
+    def get_survey_status(self, obj):
+        from apps.projects.survey_lead_sync import resolve_lead_survey_status
+        return resolve_lead_survey_status(obj)
 
     def validate_assigned_to(self, value):
         return validate_lead_assignee(value)
