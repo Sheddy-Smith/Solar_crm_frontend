@@ -292,17 +292,26 @@ function formatFileMb(bytes) {
   return `${(Number(bytes || 0) / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function pickVideoRecorderMime() {
+function pickVideoRecorderMime({ withAudio = true } = {}) {
   if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
-  // Prefer H.264/mp4 (Safari/iOS) then VP8. VP9 from MediaRecorder often will not
-  // play back on the same Android phone that recorded it.
-  const candidates = [
+  // Prefer containers that keep an audio codec when we mux canvas video + mic/file audio.
+  // H.264/mp4 (Safari/iOS) then VP8+Opus. VP9-only often fails playback on the same Android phone.
+  const withAudioCandidates = [
+    'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  const videoOnlyCandidates = [
     'video/mp4;codecs=avc1.42E01E',
     'video/mp4',
     'video/webm;codecs=vp8',
     'video/webm',
     'video/webm;codecs=vp9',
   ];
+  const candidates = withAudio ? withAudioCandidates : videoOnlyCandidates;
   return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 }
 
@@ -326,9 +335,9 @@ function waitForVideoData(video) {
   });
 }
 
-// Re-encodes survey videos client-side (canvas + MediaRecorder) so a 2-minute
-// phone clip can fit the 10 MB server limit. Typical 4K 20s footage is 50–80 MB
-// before this step and ~2–8 MB after.
+// Re-encodes survey videos client-side (canvas video + original audio via
+// MediaRecorder) so a 2-minute phone clip fits the 10 MB server limit without
+// dropping the soundtrack (canvas.captureStream alone is video-only).
 function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fps = 18, onProgress } = {}) {
   return new Promise((resolve, reject) => {
     if (!file) {
@@ -340,27 +349,28 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
       return;
     }
 
-    const mimeType = pickVideoRecorderMime();
-    if (!mimeType) {
-      reject(new Error('This phone cannot compress video. Please record at a lower quality or a shorter clip.'));
-      return;
-    }
-
     const objectUrl = URL.createObjectURL(file);
     const video = document.createElement('video');
-    video.muted = true;
+    // Keep element unmuted so Web Audio / captureStream can read the soundtrack.
+    // Speaker output is silenced via a zero-gain AudioContext node below.
+    video.muted = false;
+    video.volume = 1;
     video.playsInline = true;
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
     video.preload = 'auto';
+    video.crossOrigin = 'anonymous';
     video.src = objectUrl;
 
     let settled = false;
     let drawTimer = 0;
+    let audioCtx = null;
     const cleanup = () => {
       if (drawTimer) window.clearInterval(drawTimer);
       drawTimer = 0;
       try { video.pause(); } catch { /* ignore */ }
+      try { audioCtx?.close(); } catch { /* ignore */ }
+      audioCtx = null;
       document.querySelectorAll('[data-survey-compress="1"]').forEach((node) => node.remove());
       URL.revokeObjectURL(objectUrl);
       video.removeAttribute('src');
@@ -377,6 +387,37 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
       settled = true;
       cleanup();
       reject(new Error(message));
+    };
+
+    const attachAudioTracks = async (mixed) => {
+      // 1) Prefer Web Audio tap — works even when we silence speakers.
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          audioCtx = new AC();
+          if (audioCtx.state === 'suspended') await audioCtx.resume();
+          const srcNode = audioCtx.createMediaElementSource(video);
+          const dest = audioCtx.createMediaStreamDestination();
+          const muteOut = audioCtx.createGain();
+          muteOut.gain.value = 0;
+          srcNode.connect(dest);
+          srcNode.connect(muteOut);
+          muteOut.connect(audioCtx.destination);
+          dest.stream.getAudioTracks().forEach((track) => mixed.addTrack(track));
+          if (mixed.getAudioTracks().length) return true;
+        }
+      } catch { /* fall through */ }
+
+      // 2) Fallback: clone audio from the element capture stream.
+      try {
+        const captured = video.captureStream?.() || video.mozCaptureStream?.();
+        captured?.getAudioTracks?.().forEach((track) => {
+          if (!mixed.getAudioTracks().some((existing) => existing.id === track.id)) {
+            mixed.addTrack(track);
+          }
+        });
+      } catch { /* ignore */ }
+      return mixed.getAudioTracks().length > 0;
     };
 
     const encode = async () => {
@@ -405,11 +446,23 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
           return;
         }
 
-        const recordStream = typeof canvas.captureStream === 'function'
+        const canvasStream = typeof canvas.captureStream === 'function'
           ? canvas.captureStream(fps)
-          : (video.captureStream?.() || video.mozCaptureStream?.());
-        if (!recordStream) {
+          : null;
+        const fallbackVideoStream = video.captureStream?.() || video.mozCaptureStream?.() || null;
+        const videoTracks = canvasStream?.getVideoTracks?.()?.length
+          ? canvasStream.getVideoTracks()
+          : (fallbackVideoStream?.getVideoTracks?.() || []);
+        if (!videoTracks.length) {
           fail('Video compression is not supported on this device.');
+          return;
+        }
+
+        const recordStream = new MediaStream(videoTracks);
+        const hasAudio = await attachAudioTracks(recordStream);
+        const mimeType = pickVideoRecorderMime({ withAudio: hasAudio }) || pickVideoRecorderMime({ withAudio: false });
+        if (!mimeType) {
+          fail('This phone cannot compress video. Please record at a lower quality or a shorter clip.');
           return;
         }
 
@@ -424,6 +477,7 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
           recorder = new MediaRecorder(recordStream, {
             mimeType,
             videoBitsPerSecond: targetBitrate,
+            ...(hasAudio ? { audioBitsPerSecond: 96_000 } : {}),
           });
         } catch {
           recorder = new MediaRecorder(recordStream);
@@ -437,6 +491,11 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
         recorder.onstop = async () => {
           if (drawTimer) window.clearInterval(drawTimer);
           drawTimer = 0;
+          try {
+            recordStream.getTracks().forEach((track) => {
+              try { track.stop(); } catch { /* ignore */ }
+            });
+          } catch { /* ignore */ }
           let blob = new Blob(chunks, { type: mimeType.split(';')[0] || 'video/webm' });
           if (!blob.size) {
             fail('Video compression produced an empty file. Please try again.');
@@ -486,8 +545,14 @@ function compressVideoFile(file, { maxBytes = 8 * 1024 * 1024, maxEdge = 640, fp
         try {
           await video.play();
         } catch {
-          fail('Could not play the video for compression. Please try another file.');
-          return;
+          // Last resort: muted play (audio may be missing on this device).
+          try {
+            video.muted = true;
+            await video.play();
+          } catch {
+            fail('Could not play the video for compression. Please try another file.');
+            return;
+          }
         }
         paintFrame();
         drawTimer = window.setInterval(paintFrame, Math.max(40, Math.round(1000 / fps)));
@@ -588,6 +653,9 @@ function SurveyMediaPreview({ title, src, kind, onClose }) {
                 className="max-h-[72vh] w-full rounded-[8px] bg-black"
                 onError={() => setVideoError('Video could not be played. Remove it and upload again.')}
               />
+              <p className="mt-2 text-center text-[11px] font-bold text-[#94a3b8]">
+                Agar speaker icon grey/disabled hai to pehle wali upload bina audio compress hui thi — Remove karke naya video upload karo.
+              </p>
               {videoError ? <p className="mt-2 text-center text-[12px] font-bold text-[#fca5a5]">{videoError}</p> : null}
             </>
           ) : (
