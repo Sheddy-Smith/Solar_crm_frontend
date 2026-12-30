@@ -602,21 +602,134 @@ function compressImageFile(file, { maxDimension = 1600, quality = 0.8 } = {}) {
   });
 }
 
+const SURVEY_VIDEO_MAX_DURATION_SEC = 120;
+const SURVEY_VIDEO_DURATION_SLACK_SEC = 0.75;
+
+function normalizeVideoDurationSeconds(raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  // Some Android WebViews expose container duration in milliseconds
+  // (1:42 => 102000). Keep real multi-minute second values unchanged.
+  if (value >= 10000 && value <= 30 * 60 * 1000) return value / 1000;
+  return value;
+}
+
+function formatSurveyVideoDuration(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const minutes = Math.floor(total / 60);
+  const remain = String(total % 60).padStart(2, '0');
+  return `${minutes}:${remain}`;
+}
+
+function surveyVideoExceedsMaxDuration(duration) {
+  const seconds = Number(duration) || 0;
+  return seconds > SURVEY_VIDEO_MAX_DURATION_SEC + SURVEY_VIDEO_DURATION_SLACK_SEC;
+}
+
+function surveyVideoDurationError(duration) {
+  const seconds = Number(duration) || 0;
+  if (seconds > 0) {
+    return `Video length should be 2 minutes or less (detected ${formatSurveyVideoDuration(seconds)}).`;
+  }
+  return 'Video length should be 2 minutes or less.';
+}
+
 function getVideoDurationSeconds(file) {
   return new Promise((resolve) => {
+    if (!file || typeof document === 'undefined') {
+      resolve(0);
+      return;
+    }
+
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.onloadedmetadata = () => {
-      const duration = Number(video.duration || 0);
+    video.preload = 'auto';
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    // Mobile browsers often skip metadata/seek on detached media elements.
+    video.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+    document.body.appendChild(video);
+
+    let settled = false;
+    const finish = (raw) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try { video.pause(); } catch { /* ignore */ }
+      video.removeAttribute('src');
+      try { video.load(); } catch { /* ignore */ }
+      video.remove();
       URL.revokeObjectURL(url);
-      resolve(Number.isFinite(duration) ? duration : 0);
+      resolve(normalizeVideoDurationSeconds(raw));
     };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(0);
+
+    const timer = window.setTimeout(() => {
+      const playable = Number(video.currentTime);
+      if (Number.isFinite(playable) && playable > 0.25) finish(playable);
+      else finish(video.duration);
+    }, 15000);
+
+    const probePlayableDuration = () => {
+      const onSeeked = () => {
+        video.removeEventListener('seeked', onSeeked);
+        const playable = Number(video.currentTime);
+        const meta = Number(video.duration);
+        if (Number.isFinite(playable) && playable > 0.25) {
+          const normalizedMeta = normalizeVideoDurationSeconds(meta);
+          // Inflated metadata (ms / wrong mvhd) clamps currentTime to the real end.
+          finish(normalizedMeta > 0 ? Math.min(playable, normalizedMeta) : playable);
+          return;
+        }
+        finish(meta);
+      };
+      const startSeek = () => {
+        video.addEventListener('seeked', onSeeked);
+        try {
+          const meta = Number(video.duration);
+          video.currentTime = Number.isFinite(meta) && meta > 0 && meta < 1e7 ? Math.max(meta, 0.1) : 1e7;
+        } catch {
+          finish(video.duration);
+        }
+      };
+      // iOS/Android often ignore currentTime seeks until a muted play() has started.
+      const playAttempt = video.play();
+      if (playAttempt && typeof playAttempt.then === 'function') {
+        playAttempt.then(() => {
+          try { video.pause(); } catch { /* ignore */ }
+          startSeek();
+        }).catch(() => startSeek());
+      } else {
+        startSeek();
+      }
     };
+
+    let reading = false;
+    const readDuration = () => {
+      if (settled || reading) return;
+      reading = true;
+      const meta = Number(video.duration);
+      const normalized = normalizeVideoDurationSeconds(meta);
+      // Phone/WhatsApp/WebM files often report Infinity, 0, milliseconds,
+      // or a longer-than-real duration until the playhead is seeked to the end.
+      const needsProbe = !normalized
+        || !Number.isFinite(meta)
+        || normalized > SURVEY_VIDEO_MAX_DURATION_SEC
+        || meta >= 10000;
+      if (!needsProbe) {
+        finish(normalized);
+        return;
+      }
+      probePlayableDuration();
+    };
+
+    video.onerror = () => finish(0);
+    video.onloadedmetadata = readDuration;
     video.src = url;
+    try { video.load(); } catch { /* ignore */ }
+    if (video.readyState >= 1) readDuration();
   });
 }
 
@@ -19830,7 +19943,7 @@ function SiteSurveyFullForm({ projectId, onClose, onNotify, readOnly = false, fo
       const isVideo = videoOnly || isSurveyVideoFile(file.name) || file.type?.startsWith('video/');
       if (isVideo) {
         const duration = await getVideoDurationSeconds(file);
-        if (duration > 120) throw new Error('Video length should be 2 minutes or less.');
+        if (surveyVideoExceedsMaxDuration(duration)) throw new Error(surveyVideoDurationError(duration));
         if (file.size > 8 * 1024 * 1024) {
           onNotify?.(`Compressing video (${formatFileMb(file.size)})… please wait`);
           uploadFile = await compressVideoFile(file);
@@ -25247,22 +25360,6 @@ function SiteSurveyDocumentUploads({ projectId, documents = [], categories = SUR
   const fileInputRefs = useRef({});
   const [uploadingCategory, setUploadingCategory] = useState(null);
 
-  const getVideoDurationSeconds = (file) => new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    video.preload = 'metadata';
-    video.onloadedmetadata = () => {
-      const duration = Number(video.duration || 0);
-      URL.revokeObjectURL(url);
-      resolve(duration);
-    };
-    video.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(0);
-    };
-    video.src = url;
-  });
-
   const handleSelectFiles = async (category, event) => {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
@@ -25273,8 +25370,8 @@ function SiteSurveyDocumentUploads({ projectId, documents = [], categories = SUR
         let uploadFile = file;
         if (/video/i.test(category) || file.type?.startsWith('video/')) {
           const duration = await getVideoDurationSeconds(file);
-          if (duration > 120) {
-            throw new Error('Video length should be 2 minutes or less.');
+          if (surveyVideoExceedsMaxDuration(duration)) {
+            throw new Error(surveyVideoDurationError(duration));
           }
           if (file.size > 8 * 1024 * 1024) {
             onNotify?.(`Compressing video (${formatFileMb(file.size)})… please wait`);
